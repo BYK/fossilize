@@ -20,7 +20,7 @@ type NodeJSVersionInfo = {
   zlib: string;
   openssl: string;
   modules: string;
-  lts: boolean;
+  lts: string | false;
   security: boolean;
 };
 
@@ -204,37 +204,86 @@ export async function neutralizeNodeOptions(filePath: string): Promise<void> {
 
 const NODE_VERSIONS_INDEX_URL =
   "https://nodejs.org/download/release/index.json";
+const UNOFFICIAL_NODE_VERSIONS_INDEX_URL =
+  "https://unofficial-builds.nodejs.org/download/release/index.json";
 const NODE_VERSION_REGEX = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/i;
-export async function _resolveNodeVersion(version: string): Promise<string> {
-  let resolvedVersion: string | undefined = version;
-  if (version === "local") {
-    resolvedVersion = process.version.slice(1);
+
+async function fetchVersionIndex(url: string): Promise<NodeJSVersionInfo[]> {
+  const response = await fetch(url);
+  if (!response.ok)
+    throw new Error(
+      `Failed to fetch ${url}: ${response.status} ${response.statusText}`
+    );
+  const versions = (await response.json()) as NodeJSVersionInfo[];
+  if (!versions || versions.length === 0) {
+    throw new Error(`No available Node.js versions found from: ${url}`);
   }
-  // TODO: expand `version` to a full version string
-  // Use https://nodejs.org/download/release/index.json
+  return versions;
+}
+
+// The name a platform's archive has in the `files` list of a release index.
+function indexFileName(platform: string): string {
+  if (platform.startsWith("darwin-")) {
+    return `osx-${platform.slice("darwin-".length)}-tar`;
+  }
+  if (platform.startsWith("win-")) {
+    return `${platform}-zip`;
+  }
+  return platform;
+}
+
+export async function _resolveNodeVersion(
+  version: string,
+  platforms: readonly string[]
+): Promise<string> {
+  let resolvedVersion: string | undefined;
   const versionBits = version
     .match(NODE_VERSION_REGEX)
     ?.slice(1)
     .filter(Boolean);
-  if (!versionBits || versionBits.length < 3) {
-    // TODO: try to match latest, lts
-    const response = await fetch(NODE_VERSIONS_INDEX_URL);
-    const availableVersions = (await response.json()) as NodeJSVersionInfo[];
-    if (!availableVersions || availableVersions.length === 0) {
-      throw new Error(
-        `No available Node.js versions found from: ${NODE_VERSIONS_INDEX_URL}`
-      );
-    }
+  if (version === "local") {
+    resolvedVersion = process.version.slice(1);
+  } else if (!versionBits || versionBits.length < 3) {
+    const availableVersions = await fetchVersionIndex(NODE_VERSIONS_INDEX_URL);
+    let candidates: NodeJSVersionInfo[] = [];
     if (version === "latest") {
-      resolvedVersion = availableVersions[0]!.version.slice(1);
+      candidates = availableVersions;
     } else if (version === "lts") {
-      resolvedVersion = availableVersions.find((v) => v.lts)?.version.slice(1);
+      candidates = availableVersions.filter((v) => v.lts);
     } else if (versionBits) {
       const prefix = `v${versionBits.join(".")}.`;
-      resolvedVersion = availableVersions
-        .find((v) => v.version.startsWith(prefix))
-        ?.version.slice(1);
+      candidates = availableVersions.filter((v) =>
+        v.version.startsWith(prefix)
+      );
     }
+    let match = candidates[0];
+    // nodejs.org has no build for some platforms, such as `linux-arm64-musl`.
+    // The unofficial builds have them, but publish each release later and skip
+    // some, so pick the newest candidate that one of the two has for every
+    // platform.
+    if (
+      match &&
+      platforms.some((p) => !match!.files.includes(indexFileName(p)))
+    ) {
+      const unofficialFiles = new Map(
+        (await fetchVersionIndex(UNOFFICIAL_NODE_VERSIONS_INDEX_URL)).map(
+          (v) => [v.version, v.files]
+        )
+      );
+      match = candidates.find((v) =>
+        platforms.every(
+          (p) =>
+            v.files.includes(indexFileName(p)) ||
+            unofficialFiles.get(v.version)?.includes(p)
+        )
+      );
+      if (!match) {
+        throw new Error(
+          `No Node.js version matching ${version} has a build for every platform (${platforms.join(", ")}) in ${NODE_VERSIONS_INDEX_URL} or ${UNOFFICIAL_NODE_VERSIONS_INDEX_URL}`
+        );
+      }
+    }
+    resolvedVersion = match?.version.slice(1);
     if (!resolvedVersion) {
       throw new Error(
         `No matching Node.js version found for: ${version} from: ${NODE_VERSIONS_INDEX_URL}`
@@ -256,11 +305,20 @@ export async function _resolveNodeVersion(version: string): Promise<string> {
   return resolvedVersion;
 }
 const _VERSION_CACHE: Map<string, Promise<string>> = new Map();
-export function resolveNodeVersion(version: string): Promise<string> {
-  if (!_VERSION_CACHE.has(version)) {
-    _VERSION_CACHE.set(version, _resolveNodeVersion(version));
+/**
+ * Resolve `latest`, `lts`, `local`, or a partial version to an exact one.
+ * With `platforms`, a keyword or partial version resolves to the newest
+ * matching release that has a build for each of them.
+ */
+export function resolveNodeVersion(
+  version: string,
+  platforms: readonly string[] = []
+): Promise<string> {
+  const key = [version, ...[...platforms].sort()].join(",");
+  if (!_VERSION_CACHE.has(key)) {
+    _VERSION_CACHE.set(key, _resolveNodeVersion(version, platforms));
   }
-  return _VERSION_CACHE.get(version)!;
+  return _VERSION_CACHE.get(key)!;
 }
 
 // Official builds come first. Platforms nodejs.org does not ship, such as

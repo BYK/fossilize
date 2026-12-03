@@ -125,3 +125,88 @@ test("fails clearly when no source has the platform", async () => {
     ),
   });
 });
+
+// Version resolution against stand-in release indexes. 24.99.0 plays an LTS
+// release that nodejs.org has but the unofficial builds have not built
+// linux-arm64-musl for yet.
+const NEWER_VERSION = "24.99.0";
+const OFFICIAL_INDEX_URL = "https://nodejs.org/download/release/index.json";
+const UNOFFICIAL_INDEX_URL =
+  "https://unofficial-builds.nodejs.org/download/release/index.json";
+const OFFICIAL_FILES = [
+  "linux-arm64",
+  "linux-x64",
+  "linux-x64-musl",
+  "osx-arm64-tar",
+  "osx-x64-tar",
+  "win-arm64-zip",
+  "win-x64-zip",
+];
+const HOST_PLATFORM = `${
+  process.platform === "win32" ? "win" : process.platform
+}-${process.arch}`;
+
+/**
+ * Serve the stand-in indexes and pass every other request through. Returns
+ * the URLs requested, and the messages logged, while the mock is on.
+ */
+function mockIndexes(t, unofficialMuslVersions) {
+  const official = [NEWER_VERSION, NODE_VERSION].map((version) => ({
+    version: `v${version}`,
+    lts: "Krypton",
+    files: OFFICIAL_FILES,
+  }));
+  const unofficial = [NEWER_VERSION, NODE_VERSION].map((version) => ({
+    version: `v${version}`,
+    lts: "Krypton",
+    files: unofficialMuslVersions.includes(version)
+      ? ["linux-arm64-musl", "linux-x64-musl"]
+      : ["linux-x64-musl"],
+  }));
+  const urls = [];
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, ...rest) => {
+    urls.push(String(url));
+    if (String(url) === OFFICIAL_INDEX_URL) {
+      return Response.json(official);
+    }
+    if (String(url) === UNOFFICIAL_INDEX_URL) {
+      return Response.json(unofficial);
+    }
+    return realFetch(url, ...rest);
+  });
+  const log = t.mock.method(console, "log", () => {});
+  return {
+    urls,
+    logged: () => log.mock.calls.map((call) => call.arguments.join(" ")),
+  };
+}
+
+test("resolves lts to the newest LTS the unofficial builds have for linux-arm64-musl", async (t) => {
+  const { logged } = mockIndexes(t, [NODE_VERSION]);
+
+  await build(MUSL_PLATFORM, { nodeVersion: "lts" });
+
+  assert.ok(
+    logged().includes(`Resolved Node.js version 'lts' to ${NODE_VERSION}`),
+    logged().join("\n")
+  );
+});
+
+test("resolves lts to the newest official LTS when nodejs.org has every platform", async (t) => {
+  const { urls } = mockIndexes(t, [NODE_VERSION]);
+
+  // nodejs.org has no 24.99.0, so the download fails after resolution.
+  await assert.rejects(build(HOST_PLATFORM, { nodeVersion: "lts" }), {
+    message: new RegExp(`^No Node\\.js v${NEWER_VERSION.replaceAll(".", "\\.")} build found`),
+  });
+  assert.ok(!urls.includes(UNOFFICIAL_INDEX_URL));
+});
+
+test("fails clearly when no matching release has every platform", async (t) => {
+  mockIndexes(t, []);
+
+  await assert.rejects(build(MUSL_PLATFORM, { nodeVersion: "24" }), {
+    message: /^No Node\.js version matching 24 has a build for every platform \(linux-arm64-musl\)/,
+  });
+});

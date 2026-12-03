@@ -180,6 +180,9 @@ export default async function (
     ),
   ];
   this.process.stdout.write(`Platforms: ${platforms.join(", ")}\n`);
+  // One version for every platform: the host binary of that version builds
+  // the SEA blob that each platform's binary embeds.
+  const nodeVersion = await resolveNodeVersion(flags.nodeVersion, platforms);
 
   const seaConfigPath = path.join(flags.outDir, SEA_CONFIG_JSON);
   const blobPath = path.join(flags.outDir, SEA_BLOB);
@@ -203,7 +206,7 @@ export default async function (
       minify: true,
       platform: "node",
       target: `node${
-        (await resolveNodeVersion(flags.nodeVersion)).split(".", 1)[0]
+        nodeVersion.split(".", 1)[0]
       }`,
       format: "cjs",
       treeShaking: true,
@@ -256,7 +259,7 @@ export default async function (
 
   await fs.writeFile(seaConfigPath, JSON.stringify(seaConfig));
   const targetNodeBinary = await getNodeBinary(
-    flags.nodeVersion,
+    nodeVersion,
     currentPlatform,
     flags.cacheDir
   );
@@ -286,7 +289,7 @@ export default async function (
     const outputPath = path.join(flags.outDir, outputName);
     console.log(`Creating binary for ${platform} (${outputPath})...`);
     const fossilizedBinary = await getNodeBinary(
-      flags.nodeVersion,
+      nodeVersion,
       platform,
       flags.noCache ? null : flags.cacheDir,
       path.join(flags.outDir, outputName)
