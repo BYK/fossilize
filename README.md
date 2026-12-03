@@ -79,8 +79,11 @@ Fossilize downloads each platform's Node.js build from [nodejs.org][9]. When
 nodejs.org has no build for a platform, it falls back to the Node.js
 [unofficial builds][10], which is where `linux-arm64-musl` comes from. Every
 download is checked against that release's `SHASUMS256.txt`. The unofficial
-builds do not cover every release, so the build fails with the URLs it tried
-when neither source has the platform for the chosen Node.js version.
+builds publish each release later than nodejs.org and skip some, so `lts`,
+`latest`, or a partial version such as `24` resolves to the newest matching
+release that one of the two sources has for every platform. With an exact
+version, the build fails with the URLs it tried when neither source has the
+platform.
 
 The musl binaries need `libstdc++` and `libatomic` at runtime. On Alpine:
 `apk add libstdc++ libatomic`.
