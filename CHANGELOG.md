@@ -1,4 +1,10 @@
 # Changelog
+## 0.13.0
+
+### New Features ✨
+
+- Resolve lts/latest to a release every platform has a build for by @BYK in [#42](https://github.com/BYK/fossilize/pull/42)
+
 ## 0.12.0
 
 ### New Features ✨
