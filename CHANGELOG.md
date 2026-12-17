@@ -1,4 +1,10 @@
 # Changelog
+## 0.13.1
+
+### Bug Fixes 🐛
+
+- Fix darwin binaries' layout when injection grows Mach-O header by @BYK in [#44](https://github.com/BYK/fossilize/pull/44)
+
 ## 0.13.0
 
 ### New Features ✨
