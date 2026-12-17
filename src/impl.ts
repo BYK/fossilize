@@ -14,6 +14,7 @@ import {
 } from "./node-util";
 import pLimit from "p-limit";
 import { collectAssets, collectViteManifestAssets } from "./assets";
+import { assertLayout, fixShiftedSections } from "./macho";
 
 export interface FossilizeOptions {
   readonly nodeVersion: string;
@@ -381,6 +382,8 @@ export default async function (
     console.log(
       `Injecting blob into node executable: ${fossilizedBinary}${cacheLabel}`
     );
+    const isDarwin = platform.startsWith("darwin");
+    const beforeInject = isDarwin ? await fs.readFile(fossilizedBinary) : null;
     await inject(
       fossilizedBinary,
       "NODE_SEA_BLOB",
@@ -389,11 +392,19 @@ export default async function (
         // NOTE: Split the string into 2 as `postject` naively looks for that exact string
         //       for the fuse and gets confused when we try to bundle fossilize.
         sentinelFuse: `NODE_SEA_FUSE_${NODE_SEA_FUSE}`,
-        machoSegmentName: platform.startsWith("darwin")
-          ? "NODE_SEA"
-          : undefined,
+        machoSegmentName: isDarwin ? "NODE_SEA" : undefined,
       }
     );
+    if (beforeInject) {
+      // postject can leave addresses stale when it grows the Mach-O header,
+      // see macho.ts.
+      const injected = await fs.readFile(fossilizedBinary);
+      if (fixShiftedSections(beforeInject, injected)) {
+        await fs.writeFile(fossilizedBinary, injected);
+        console.log(`> fixed Mach-O sections moved by injection`);
+      }
+      assertLayout(injected);
+    }
     console.log("Created executable", fossilizedBinary);
     await fs.chmod(fossilizedBinary, 0o755);
 
